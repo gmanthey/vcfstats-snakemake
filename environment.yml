@@ -1,13 +1,14 @@
-name: rehh-snakemake
+name: vcfstats-snakemake
 channels:
   - bioconda
   - conda-forge
   - nodefaults
 dependencies:
   - python
-  - bioconda::snakemake
   - bioconda::bcftools
-  - bioconda::snakemake-executor-plugin-slurm
-  - R
-  - r-vcfr
+  - bioconda::vcftools
   - pandas
+  - pip
+  - pip:
+    - snakemake
+    - snakemake-executor-plugin-slurm

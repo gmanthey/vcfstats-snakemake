@@ -1,13 +1,13 @@
 localrules: all
 configfile: "config.yml"
+ruleorder: roh_vcftools > run_vcftools
 
 method_translation = {
-    "TajimasD": "--TajimaD {window_size}",
-    "heterozygosity": "--het",
-    "hardy_weinberg": "--hardy",
-    "Site_pi": "--site-pi",
-    "Window_pi": "--window-pi {window_size}",
-    "ROH": "--LROH"
+    "TajimasD": ("--TajimaD {window_size}", 'Tajima.D'),
+    "hardy_weinberg": ("--hardy", 'hwe'),
+    "Site_pi": ("--site-pi", 'sites.pi'),
+    "Window_pi": ("--window-pi {window_size}", 'windowed.pi'),
+    "SNP_density": ("--SNPdensity {window_size}", 'snpden')
 }
 
 def get_populations():
@@ -21,7 +21,7 @@ def get_populations():
                 population = line[1]
             if population not in populations:
                 populations[population] = []
-            populations[population].extend(line[0])
+            populations[population].append(line[0])
 
     return populations
 
@@ -36,25 +36,54 @@ def get_chromosomes():
 
 rule all:
     input:
-        expand("results/{method}/{population}.txt", method=method_translation.keys(), population=get_populations().keys())
+        expand([f"results/{method}/{{population}}.{extension}" for method, (_, extension) in method_translation.items()], population=get_populations().keys()),
+        expand("results/ROH/{population}.{chromosome}.LROH", population=get_populations().keys(), chromosome=get_chromosomes())
+
+rule reduced_vcf:
+    input:
+        config['vcf_file'],
+        config['chromosome_file']
+    output:
+        "results/intermediate/vcf/input.vcf.gz",
+    run:
+        chromosomes = ",".join(get_chromosomes())
+        shell("bcftools view --write-index -r {chromosomes} -Oz -o {output[0]} {input[0]}")
 
 rule population_vcf:
     input:
-        config['vcf_file']
+        ["results/intermediate/vcf/input.vcf.gz", "results/intermediate/vcf/input.vcf.gz.csi"] if config['subset_chromosome'] else config['vcf_file'],
+        config['populations_file'], 
     output:
-        temp("results/vcf/{population}.vcf.gz"),
-        temp("results/vcf/{population}.vcf.gz.csi")
+        "results/intermediate/vcf/{population}.vcf.gz",
     run:
         samples = get_populations()[wildcards.population]
         sample_str = ",".join(samples)
-        shell("bcftools view -s {sample_str} -Oz -o {output[0]} {input}")
-        shell("bcftools index {output[0]}")
+        shell("bcftools view --write-index -s {sample_str} -Oz -o {output[0]} {input[0]}")
+
+
+rule roh_vcftools:
+    input:
+        "results/intermediate/vcf/{population}.vcf.gz",
+    output:
+        "results/ROH/{population}.{chromosome}.LROH"
+    shell:
+        "vcftools --gzvcf {input[0]} --LROH --temp $TEMPDIR --mac 1 --out results/ROH/{wildcards.population}.{wildcards.chromosome} --chr {wildcards.chromosome}"
+
+rule heterozygosity_vcftools:
+    input:
+        ["results/intermediate/vcf/input.vcf.gz", "results/intermediate/vcf/input.vcf.gz.csi"] if config['subset_chromosome'] else config['vcf_file'],
+    output:
+        "results/heterozygosity/all.het"
+    shell:
+        "vcftools --gzvcf {input[0]} --het --temp $TEMPDIR --mac 1 --out results/heterozygosity/all"
 
 rule run_vcftools:
     input:
-        "results/vcf/{population}.vcf.gz"
+        "results/intermediate/vcf/{population}.vcf.gz",
     output:
-        "results/{method}/{population}.txt"
+        "results/{method}/{population}.{extension}"
+    wildcard_constraints:
+        population=r"\w+"
     run:
-        method_string = method_translation[wildcards.method].format(window_size=config['window_size'])
-        shell("vcftools --gzvcf {input} {method_string} --temp $TEMPDIR --out results/{wildcards.method}/{wildcards.population}")
+        method_string = method_translation[wildcards.method][0].format(window_size=config['window_size'])
+        shell("vcftools --gzvcf {input[0]} {method_string} --mac 1 --temp $TEMPDIR --out results/{wildcards.method}/{wildcards.population}")
